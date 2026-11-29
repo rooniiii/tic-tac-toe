@@ -8,7 +8,7 @@ plugins {
 android {
     namespace = "com.example.tic_tac_toe"
 
-    ndkVersion = "27.0.12077973"
+    ndkVersion = "28.2.13676358"
     compileSdk = 36
 
     compileOptions {
