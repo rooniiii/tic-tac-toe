@@ -19,6 +19,10 @@ rules_version = '2';
 //   ads/{id}             Advertisements shown in the game with a countdown
 //                        (15 s by default). Managed by admins, read-only
 //                        for signed-in players.
+//   app_config/about     Company details + map pin for the game's About
+//                        page. Read by signed-in users, written by admins.
+//   announcements/{id}   Messages from admins to all players. Managed by
+//                        admins; signed-in players read published ones.
 //
 // Every text field written by a client has a maximum size, so oversized
 // documents (memory / quota abuse) are rejected by the server.
@@ -139,6 +143,62 @@ service cloud.firestore {
         && request.resource.data.adminIdleMinutes is int
         && request.resource.data.adminIdleMinutes >= 1
         && request.resource.data.adminIdleMinutes <= 120;
+    }
+
+    // app_config/about: company details for the game's About page.
+    // Limits match AboutInfo (admin and game). The map pin is optional,
+    // but latitude and longitude are always set together.
+    match /app_config/about {
+      allow read: if signedIn();
+      allow write: if isAdmin() && validAbout(request.resource.data);
+
+      function optionalText(d, key, max) {
+        return d.get(key, '') is string && d.get(key, '').size() <= max;
+      }
+
+      function validAbout(d) {
+        return d.keys().hasOnly(
+                 ['companyName', 'description', 'copyright', 'version',
+                  'address', 'email', 'phone', 'website',
+                  'latitude', 'longitude', 'updatedAt', 'updatedBy'])
+          && d.companyName is string
+          && d.companyName.size() > 0 && d.companyName.size() <= 80
+          && optionalText(d, 'description', 500)
+          && optionalText(d, 'copyright', 120)
+          && optionalText(d, 'version', 30)
+          && optionalText(d, 'address', 200)
+          && optionalText(d, 'email', 254)
+          && optionalText(d, 'phone', 30)
+          && optionalText(d, 'website', 200)
+          && (d.get('website', '') == '' || d.website.matches('https://.+'))
+          && (('latitude' in d) == ('longitude' in d))
+          && (!('latitude' in d)
+              || (d.latitude is number
+                  && d.latitude >= -90 && d.latitude <= 90
+                  && d.longitude is number
+                  && d.longitude >= -180 && d.longitude <= 180));
+      }
+    }
+
+    // ---------- announcements ----------
+
+    match /announcements/{announcementId} {
+      // Players only ever query published ones (where active == true).
+      allow read: if isAdmin()
+        || (signedIn() && resource.data.active == true);
+
+      allow create, update: if isAdmin()
+        && request.resource.data.keys().hasOnly(
+             ['title', 'message', 'active',
+              'createdAt', 'createdBy', 'updatedAt', 'updatedBy'])
+        && request.resource.data.title is string
+        && request.resource.data.title.size() > 0
+        && request.resource.data.title.size() <= 80
+        && request.resource.data.message is string
+        && request.resource.data.message.size() > 0
+        && request.resource.data.message.size() <= 1000
+        && request.resource.data.active is bool;
+      allow delete: if isAdmin();
     }
 
     // ---------- players ----------

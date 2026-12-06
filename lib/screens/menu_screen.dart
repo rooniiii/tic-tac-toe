@@ -7,6 +7,9 @@ import '../logic/settings_service.dart';
 import '../logic/onboarding_service.dart';
 import '../logic/level_progress_service.dart';
 import '../services/house_ad_service.dart';
+import '../services/announcement_service.dart';
+import 'about_screen.dart';
+import 'announcements_screen.dart';
 import 'ai_assistant_screen.dart';
 import '../services/audio_service.dart';
 import '../services/voice_assistant_service.dart';
@@ -46,6 +49,9 @@ class _MenuScreenState extends State<MenuScreen> {
 
   bool _settingsReady = false;
 
+  List<Announcement> _announcements = const [];
+  int _unreadAnnouncements = 0;
+
   @override
   void initState() {
     super.initState();
@@ -56,7 +62,129 @@ class _MenuScreenState extends State<MenuScreen> {
     _loadSettings();
     _loadProfile();
 
-    WidgetsBinding.instance.addPostFrameCallback((_) => _maybeShowOnboarding());
+    WidgetsBinding.instance.addPostFrameCallback((_) => _afterFirstFrame());
+  }
+
+  Future<void> _afterFirstFrame() async {
+    await _maybeShowOnboarding();
+    await _loadAnnouncements(showPopup: true);
+  }
+
+  /// Loads announcements for the bell badge; optionally pops up the newest
+  /// one the player has not seen yet (each one only once).
+  Future<void> _loadAnnouncements({bool showPopup = false}) async {
+    final service = AnnouncementService.instance;
+    final items = await service.load();
+    final unread = await service.unread(widget.user.phone, items);
+    if (!mounted) return;
+    setState(() {
+      _announcements = items;
+      _unreadAnnouncements = unread.length;
+    });
+
+    if (!showPopup) return;
+    final popup = await service.takePopup(widget.user.phone, items);
+    if (popup == null || !mounted) return;
+    _announce('New announcement. ${popup.title}');
+
+    final viewAll = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: AppTheme.background,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: const BorderSide(color: AppTheme.neonPink, width: 2),
+        ),
+        title: Row(
+          children: [
+            const Icon(Icons.campaign, color: AppTheme.neonPink),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                popup.title,
+                style: const TextStyle(color: AppTheme.neonPink),
+              ),
+            ),
+          ],
+        ),
+        scrollable: true,
+        content: Text(
+          popup.message,
+          style: const TextStyle(color: Colors.white, height: 1.4),
+        ),
+        actions: [
+          if (_unreadAnnouncements > 1)
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: Text('VIEW ALL ($_unreadAnnouncements NEW)'),
+            ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('OK'),
+          ),
+        ],
+      ),
+    );
+    if (viewAll == true) await _openAnnouncements();
+  }
+
+  Future<void> _openAnnouncements() async {
+    AudioService.playButtonSound();
+    _announce('Announcements');
+
+    final service = AnnouncementService.instance;
+    // Fresh list when opened; keep the last one if offline.
+    final loaded = await service.load();
+    final items = loaded.isEmpty ? _announcements : loaded;
+    final unread = await service.unread(widget.user.phone, items);
+    await service.markAllRead(widget.user.phone, items);
+    if (!mounted) return;
+    setState(() {
+      _announcements = items;
+      _unreadAnnouncements = 0;
+    });
+
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => AnnouncementsScreen(
+          announcements: items,
+          unreadIds: unread.map((a) => a.id).toSet(),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openAbout() async {
+    AudioService.playButtonSound();
+    _announce('About');
+
+    if (!mounted) return;
+
+    await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => const AboutScreen()),
+    );
+  }
+
+  Widget _announcementsIcon() {
+    final count = _unreadAnnouncements;
+    return IconButton(
+      tooltip: count == 0
+          ? 'Announcements'
+          : 'Announcements, $count new',
+      onPressed: _openAnnouncements,
+      icon: Badge(
+        isLabelVisible: count > 0,
+        backgroundColor: AppTheme.neonPink,
+        label: Text(count > 9 ? '9+' : '$count'),
+        child: const Icon(
+          Icons.notifications_none_rounded,
+          color: AppTheme.neonCyan,
+          size: 28,
+        ),
+      ),
+    );
   }
 
   /// First login on this device: show the introductory walkthrough once.
@@ -686,8 +814,17 @@ class _MenuScreenState extends State<MenuScreen> {
               ),
               child: Row(
                 children: [
-                  _logoutButton(),
-                  const Spacer(),
+                  // Shrinks on very narrow phones so the icons always fit.
+                  Expanded(
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: _logoutButton(),
+                      ),
+                    ),
+                  ),
+                  _announcementsIcon(),
                   _topIcon(
                     'AI Assistant',
                     Icons.smart_toy_outlined,
@@ -884,6 +1021,36 @@ class _MenuScreenState extends State<MenuScreen> {
                             style: OutlinedButton.styleFrom(
                               side: const BorderSide(
                                 color: AppTheme.neonYellow,
+                                width: 1.5,
+                              ),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(14),
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        SizedBox(
+                          width: double.infinity,
+                          height: 52,
+                          child: OutlinedButton.icon(
+                            onPressed: _openAbout,
+                            icon: const Icon(
+                              Icons.info_outline,
+                              color: Colors.white70,
+                              size: 20,
+                            ),
+                            label: const Text(
+                              'ABOUT',
+                              style: TextStyle(
+                                color: Colors.white70,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 13,
+                              ),
+                            ),
+                            style: OutlinedButton.styleFrom(
+                              side: const BorderSide(
+                                color: Colors.white38,
                                 width: 1.5,
                               ),
                               shape: RoundedRectangleBorder(
